@@ -1,0 +1,34 @@
+# Ignore environment files
+.env*
+.venv
+# Ignore development files
+.git/
+.gitignore
+README.md
+*.md
+
+# Ignore Python cache and virtual environments
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.venv/
+venv/
+
+# Ignore IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Ignore OS files
+.DS_Store
+Thumbs.db
+
+# Ignore logs
+*.log
+
+# Ignore test files
+test_*.py
+*_test.py
+tests/

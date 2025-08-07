@@ -1,0 +1,38 @@
+services:
+  bot:
+    # Build the image from the Dockerfile in the current directory
+    build: .
+
+    # Load environment variables from .env file
+    env_file:
+      - .env
+
+    # Allow container to access host services (like Ollama)
+    network_mode: "host"
+
+    # Mount the assets directory to make avatars available
+    volumes:
+      - "./assets:/assets:ro"
+      - "./system_prompt.md:/system_prompt.md:ro"
+
+    develop:
+      # Create a `watch` configuration to update the app
+      # https://docs.docker.com/compose/file-watch/#compose-watch-versus-bind-mounts
+      watch:
+        # Sync the working directory with the `/app` directory in the container
+        - action: sync
+          path: ./src
+          target: /app/src
+        # Sync system prompt changes
+        - action: sync
+          path: ./system_prompt.md
+          target: /app/system_prompt.md
+          
+        # Sync pyproject.toml changes
+        - action: sync
+          path: ./pyproject.toml
+          target: /app/pyproject.toml
+
+        # Rebuild the image if dependencies change by checking uv.lock
+        - action: rebuild
+          path: ./uv.lock

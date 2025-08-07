@@ -1,0 +1,23 @@
+[project]
+name = "mattybdiscordbot"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.13"
+dependencies = [
+    "colorlog>=6.8.2",
+    "discord>=2.3.2",
+    "ollama>=0.5.2",
+    "pylast>=5.5.0",
+    "python-dotenv>=1.0.0",
+    "requests>=2.32.4",
+]
+
+
+[project.scripts]
+bot = "mattybdiscordbot.bot:main"
+
+[tool.uv]
+dev-dependencies = [
+    "ruff>=0.6.2",
+]
+package = true
