@@ -14,6 +14,7 @@ services:
     volumes:
       - "./assets:/assets:ro"
       - "./system_prompt.md:/system_prompt.md:ro"
+      - "./data:/data"
 
     develop:
       # Create a `watch` configuration to update the app

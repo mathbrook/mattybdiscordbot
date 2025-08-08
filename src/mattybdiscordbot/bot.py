@@ -4,11 +4,13 @@ import requests
 import os
 import logging
 import random
+import asyncio
 import colorlog
 from mattybdiscordbot import config
 from mattybdiscordbot.ollama_client import ollama_client
 from mattybdiscordbot.lastfm_handler import lastfm_handler
 from mattybdiscordbot.live_log_buffer import live_log_buffer
+from mattybdiscordbot.memory import memory_manager
 
 # Configure colored logging
 color_formatter = colorlog.ColoredFormatter(
@@ -129,7 +131,70 @@ class MathbrookBot(commands.Bot):
                     logger.warning("Ollama model not available, AI responses disabled")
             else:
                 logger.warning("Ollama connection failed, AI responses disabled")
+        
+        # Start memory digest loop if enabled
+        if config.MEMORY_ENABLED and not self.memory_digest_loop.is_running():
+            self.memory_digest_loop.start()
 
+    @tasks.loop(seconds=config.MEMORY_DIGEST_INTERVAL)
+    async def memory_digest_loop(self):
+        """Smart digest loop that only processes active channels with rate limiting."""
+        if not config.MEMORY_ENABLED or not config.MEMORY_FACTS_ENABLED:
+            return
+        
+        try:
+            # Get recently active channels instead of processing ALL channels
+            active_channels = memory_manager.get_recently_active_channels(hours=1)
+            
+            if not active_channels:
+                logger.debug("🧠 [DIGEST] No active channels to process")
+                return
+            
+            # Limit to 3 channels per digest cycle to avoid overwhelming the LLM
+            channels_to_process = active_channels[:3]
+            logger.info(f"🧠 [DIGEST] Processing {len(channels_to_process)} active channels")
+            
+            for channel_id in channels_to_process:
+                try:
+                    # Get the channel object
+                    channel = None
+                    for guild in self.guilds:
+                        channel = guild.get_channel(int(channel_id))
+                        if channel:
+                            break
+                    
+                    if not channel:
+                        logger.debug(f"🧠 [DIGEST] Could not find channel {channel_id}")
+                        continue
+                    
+                    # Get recent unique users from this channel
+                    recent_messages = memory_manager.get_recent_messages(channel_id, config.MEMORY_SHORT_WINDOW * 2)
+                    unique_users = list(set(uid for uid, _ in recent_messages))
+                    
+                    # Limit to 2 users per channel to avoid rate limits
+                    users_to_process = unique_users[:2]
+                    
+                    logger.info(f"🧠 [DIGEST] Processing {len(users_to_process)} users from channel {channel.name}")
+                    
+                    for user_id in users_to_process:
+                        try:
+                            await memory_manager.digest_user_from_messages(
+                                user_id=user_id,
+                                channel_id=channel_id,
+                            )
+                            # Small delay between users to be nice to the LLM
+                            await asyncio.sleep(2)
+                        except Exception as e:
+                            logger.debug(f"🧠 [DIGEST] Skip user {user_id} in channel {channel_id}: {e}")
+                    
+                    # Delay between channels
+                    await asyncio.sleep(5)
+                    
+                except Exception as e:
+                    logger.debug(f"🧠 [DIGEST] Skip channel {channel_id}: {e}")
+        
+        except Exception as e:
+            logger.error(f"🧠 [DIGEST] Memory digest loop failed: {e}")
 
 bot = MathbrookBot()
 
@@ -351,45 +416,59 @@ async def on_message(message):
     if message.author == bot.user:
         return
 
+    # Record message for memory
+    try:
+        memory_manager.record_message(
+            channel_id=str(message.channel.id),
+            user_id=str(message.author.id),
+            content=message.content or "",
+        )
+    except Exception as e:
+        logger.debug(f"Memory record failed: {e}")
+
     # Process commands first
     await bot.process_commands(message)
 
     # AI response logic
     if bot.ollama_ready and not message.content.startswith('?'):
         should_respond = False
+        use_case = "chat"
         
         # Check if bot is mentioned
         if bot.user in message.mentions:
             should_respond = True
+            use_case = "mention"
             logger.debug(f"Bot mentioned by {message.author}")
-        
         # Random chance to respond to any message
         elif random.random() < config.OLLAMA_TRIGGER_CHANCE:
             should_respond = True
+            use_case = "chat"
             logger.debug(f"Random AI trigger for {message.author}")
-        
         # Check for keywords
         elif any(keyword.lower() in message.content.lower() for keyword in bot.keywords):
             should_respond = True
+            use_case = "chat"
             logger.debug(f"Keyword detected in message from {message.author}")
         
         if should_respond:
             async with message.channel.typing():
                 response = None
-                
-                # Handle @ mentions with faster settings and no appendix
-                if bot.user in message.mentions:
-                    response = await ollama_client.ask(
+                if use_case == "mention":
+                    appendix = memory_manager.build_appendix(
+                        channel_id=str(message.channel.id),
+                        user_id=str(message.author.id),
+                    )
+                    response = await ollama_client.ask_with_appendix(
                         prompt=message.content,
+                        appendix=appendix,
                         use_case="mention"
                     )
                 else:
-                    # Random responses and keyword responses - pure system prompt
                     response = await ollama_client.ask(
                         prompt=message.content,
                         use_case="chat"
                     )
-                
+
                 if response:
                     # Split long responses if needed (Discord limit is 2000 characters)
                     if len(response) > 2000:
@@ -643,6 +722,87 @@ async def inspect_emoji(ctx, emoji: discord.Emoji):
 
     # Send the embed to the channel
     await ctx.send(embed=embed)
+
+@bot.command()
+async def memory(ctx, action: str = "status", target_user: discord.Member = None):
+    """Memory management commands. Usage: ?memory [status/facts/cleanup/digest] [@user]"""
+    if not config.MEMORY_ENABLED:
+        await ctx.reply("Memory system is disabled.")
+        return
+    
+    if action == "status":
+        # Show memory system status
+        try:
+            total_messages = memory_manager.conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            total_facts = memory_manager.conn.execute("SELECT COUNT(*) FROM user_facts").fetchone()[0]
+            active_channels = len(memory_manager.get_recently_active_channels(hours=24))
+            
+            embed = discord.Embed(
+                title="🧠 Memory System Status",
+                color=0x00FF00,
+                description="Current memory system statistics"
+            )
+            embed.add_field(name="📝 Total Messages", value=str(total_messages), inline=True)
+            embed.add_field(name="🎯 User Facts", value=str(total_facts), inline=True)
+            embed.add_field(name="📊 Active Channels (24h)", value=str(active_channels), inline=True)
+            embed.add_field(name="⚙️ Settings", 
+                          value=f"Window: {config.MEMORY_SHORT_WINDOW}\nTop facts: {config.MEMORY_USER_TOP_K}\nDigest interval: {config.MEMORY_DIGEST_INTERVAL}s", 
+                          inline=False)
+            
+            await ctx.send(embed=embed)
+        except Exception as e:
+            await ctx.reply(f"Error getting memory status: {e}")
+    
+    elif action == "facts":
+        # Show facts about a user
+        user = target_user or ctx.author
+        facts = memory_manager.get_user_facts(str(user.id), 10)
+        
+        if not facts:
+            await ctx.reply(f"No stored facts about {user.display_name}")
+            return
+        
+        embed = discord.Embed(
+            title=f"🧠 Known Facts: {user.display_name}",
+            description="\n".join([f"• {fact}" for fact in facts]),
+            color=0x0099FF
+        )
+        embed.set_thumbnail(url=user.display_avatar.url)
+        await ctx.send(embed=embed)
+    
+    elif action == "cleanup":
+        # Clean up old messages
+        count = await memory_manager.cleanup_old_messages(days_to_keep=30)
+        await ctx.reply(f"🧹 Cleaned up {count} old messages")
+    
+    elif action == "digest":
+        # Manually trigger digest for current channel
+        if not target_user:
+            await ctx.reply("Please specify a user to digest: `?memory digest @user`")
+            return
+        
+        await ctx.reply(f"🧠 Analyzing messages from {target_user.display_name}...")
+        
+        try:
+            await memory_manager.digest_user_from_messages(
+                user_id=str(target_user.id),
+                channel_id=str(ctx.channel.id)
+            )
+            await ctx.reply(f"✅ Digest completed for {target_user.display_name}")
+        except Exception as e:
+            await ctx.reply(f"❌ Digest failed: {e}")
+    
+    else:
+        embed = discord.Embed(
+            title="❓ Memory Commands",
+            description="Available memory management commands:",
+            color=0xFFFF00
+        )
+        embed.add_field(name="?memory status", value="Show system statistics", inline=False)
+        embed.add_field(name="?memory facts [@user]", value="Show facts about a user", inline=False)
+        embed.add_field(name="?memory cleanup", value="Clean old messages", inline=False)
+        embed.add_field(name="?memory digest @user", value="Manually analyze user", inline=False)
+        await ctx.send(embed=embed)
 
 def main():
     """Main entry point for the bot."""

@@ -5,7 +5,8 @@ Ollama client for Discord bot AI responses.
 import ollama
 import asyncio
 import logging
-from typing import Optional
+from typing import Optional, List
+from ollama import AsyncClient
 from . import config
 
 logger = logging.getLogger("mattybdiscordbot.ollama")
@@ -16,7 +17,7 @@ class OllamaClient:
         self.model = config.OLLAMA_MODEL
         self.enabled = config.OLLAMA_ENABLED
         self.system_prompt = config.OLLAMA_SYSTEM_PROMPT
-        
+
     async def check_connection(self) -> bool:
         """Check if Ollama is running and accessible."""
         if not self.enabled:
@@ -78,6 +79,27 @@ class OllamaClient:
             logger.debug(f"Exception details: {type(e).__name__}: {e}")
             return False
     
+    async def embed(self, text: str, model: Optional[str] = None) -> Optional[List[float]]:
+        """Get an embedding vector for text using Ollama."""
+        if not self.enabled:
+            return None
+        try:
+            em_model = model or config.MEMORY_EMBEDDING_MODEL
+            resp = await self.client.embed(model=em_model, input=text)
+            
+            # According to Ollama docs, the response contains "embeddings" (plural)
+            # which is a list of embedding vectors
+            embeddings = resp.get("embeddings")
+            if embeddings and len(embeddings) > 0:
+                return embeddings[0]  # Return the first (and usually only) embedding
+            else:
+                logger.warning(f"No embeddings returned from model {em_model}")
+                return None
+                
+        except Exception as e:
+            logger.warning(f"Embedding failed: {e}")
+            return None
+
     async def generate_response(self, prompt: str, system_prompt: Optional[str] = None, options: Optional[dict] = None) -> Optional[str]:
         """Generate a response using the Ollama model."""
         if not self.enabled:

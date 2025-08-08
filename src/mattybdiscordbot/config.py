@@ -76,6 +76,49 @@ OLLAMA_ASK_OPTIONS = {
     'repeat_penalty': 1.1
 }
 
+# Memory System Configuration
+MEMORY_ENABLED = os.getenv("MEMORY_ENABLED", "true").lower() == "true"
+MEMORY_FACTS_ENABLED = os.getenv("MEMORY_FACTS_ENABLED", "true").lower() == "true"  # Separate toggle for fact extraction
+MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "./data/memory.sqlite")
+MEMORY_SHORT_WINDOW = int(os.getenv("MEMORY_SHORT_WINDOW", "15"))  # last N msgs per channel
+MEMORY_USER_TOP_K = int(os.getenv("MEMORY_USER_TOP_K", "5"))       # top K user facts
+MEMORY_DIGEST_INTERVAL = int(os.getenv("MEMORY_DIGEST_INTERVAL", "60"))  # seconds
+MEMORY_EMBEDDING_MODEL = os.getenv("MEMORY_EMBEDDING_MODEL", "mxbai-embed-large")
+
+# Fact extraction configuration
+MEMORY_MIN_MESSAGES_FOR_DIGEST = int(os.getenv("MEMORY_MIN_MESSAGES_FOR_DIGEST", "5"))
+MEMORY_MIN_FACT_LENGTH = int(os.getenv("MEMORY_MIN_FACT_LENGTH", "10"))
+MEMORY_MAX_FACT_LENGTH = int(os.getenv("MEMORY_MAX_FACT_LENGTH", "100"))
+MEMORY_SIMILARITY_THRESHOLD = float(os.getenv("MEMORY_SIMILARITY_THRESHOLD", "0.82"))
+
+# Patterns to exclude from facts (commands, reactions, etc.)
+MEMORY_EXCLUDE_PATTERNS = [
+    r'^\?',           # Commands starting with ?
+    r'^!',            # Commands starting with !
+    r'^/',            # Slash commands
+    r'^<@',           # Mentions
+    r'^<#',           # Channel references
+    r'^<:',           # Custom emojis
+    r'^\w+:\s*$',     # Single emoji reactions
+    r'^(lol|lmao|haha|wtf|omg|bruh|nice|thanks|thx|ok|okay|yes|no|yeah|nah)$',  # Low-value responses
+    r'^\d+$',         # Just numbers
+    r'^https?://',    # URLs
+    r'^\W*$',         # Only punctuation/symbols
+]
+
+# Keywords that indicate valuable user information
+MEMORY_VALUABLE_KEYWORDS = [
+    'like', 'love', 'hate', 'enjoy', 'prefer', 'favorite', 'favourite',
+    'play', 'watch', 'listen', 'read', 'study', 'work', 'live',
+    'am', 'is', 'are', 'was', 'were', 'been',
+    'name', 'called', 'nickname', 'known',
+    'hobby', 'interest', 'passion', 'skill',
+    'from', 'born', 'grew up', 'live in',
+    'game', 'movie', 'show', 'book', 'music', 'song', 'artist', 'band',
+    'programming', 'code', 'developer', 'engineer',
+    'student', 'teacher', 'job', 'career'
+]
+
 def validate_config() -> None:
     """
     Validate that all required configuration variables are present.
