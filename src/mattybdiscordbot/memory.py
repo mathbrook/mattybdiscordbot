@@ -236,7 +236,7 @@ class MemoryManager:
         return count_before
 
     async def deduplicate_facts(self, user_id: str, new_facts: List[str]) -> List[str]:
-        """Remove duplicate facts using embeddings if available."""
+        """Remove duplicate facts using LangChain embeddings if available."""
         if not new_facts:
             return []
         
@@ -251,6 +251,7 @@ class MemoryManager:
             filtered_facts = []
             
             for new_fact in new_facts:
+                # Use LangChain's improved embedding method
                 new_embedding = await ollama_client.embed(new_fact)
                 if not new_embedding:
                     # Fallback to simple string matching
@@ -261,6 +262,7 @@ class MemoryManager:
                 
                 is_duplicate = False
                 for existing_fact in existing_facts:
+                    # Use LangChain's embedding for existing facts too
                     existing_embedding = await ollama_client.embed(existing_fact)
                     if existing_embedding:
                         similarity = cosine_similarity(new_embedding, existing_embedding)
@@ -275,7 +277,7 @@ class MemoryManager:
             return filtered_facts
             
         except Exception as e:
-            logger.debug(f"Deduplication failed, using simple filtering: {e}")
+            logger.debug(f"LangChain deduplication failed, using simple filtering: {e}")
             # Fallback to simple string matching
             return [fact for fact in new_facts 
                    if not any(fact.lower() in existing.lower() or existing.lower() in fact.lower() 

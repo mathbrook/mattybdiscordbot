@@ -6,6 +6,11 @@ requires-python = ">=3.13"
 dependencies = [
     "colorlog>=6.8.2",
     "discord>=2.3.2",
+    "langchain>=0.3.27",
+    "langchain-community>=0.3.27",
+    "langchain-core>=0.3.74",
+    "langchain-ollama>=0.3.6",
+    "langchain-text-splitters>=0.3.9",
     "ollama>=0.5.2",
     "pylast>=5.5.0",
     "python-dotenv>=1.0.0",

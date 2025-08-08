@@ -454,13 +454,11 @@ async def on_message(message):
             async with message.channel.typing():
                 response = None
                 if use_case == "mention":
-                    appendix = memory_manager.build_appendix(
-                        channel_id=str(message.channel.id),
-                        user_id=str(message.author.id),
-                    )
-                    response = await ollama_client.ask_with_appendix(
+                    # Use the same memory-based approach as ?chat for consistent personality
+                    session_id = f"discord_{message.channel.id}"
+                    response = await ollama_client.ask_with_memory(
                         prompt=message.content,
-                        appendix=appendix,
+                        session_id=session_id,
                         use_case="mention"
                     )
                 else:
@@ -803,6 +801,107 @@ async def memory(ctx, action: str = "status", target_user: discord.Member = None
         embed.add_field(name="?memory cleanup", value="Clean old messages", inline=False)
         embed.add_field(name="?memory digest @user", value="Manually analyze user", inline=False)
         await ctx.send(embed=embed)
+
+@bot.command()
+async def chat(ctx, *, message):
+    """Start a conversation with persistent memory using LangChain."""
+    if not bot.ollama_ready:
+        await ctx.reply("AI responses are currently unavailable.")
+        return
+    
+    async with ctx.typing():
+        # Use channel ID as session for persistent conversation
+        session_id = f"discord_{ctx.channel.id}"
+        
+        response = await ollama_client.ask_with_memory(
+            prompt=message,
+            session_id=session_id,
+            use_case="chat"
+        )
+        
+        if response:
+            if len(response) > 2000:
+                chunks = [response[i:i+1900] for i in range(0, len(response), 1900)]
+                for chunk in chunks:
+                    await ctx.reply(chunk)
+            else:
+                await ctx.reply(response)
+        else:
+            await ctx.reply("Sorry, I couldn't generate a response right now.")
+
+@bot.command()
+async def forget(ctx):
+    """Clear the bot's conversation memory for this channel."""
+    if not bot.ollama_ready:
+        await ctx.reply("AI responses are currently unavailable.")
+        return
+    
+    session_id = f"discord_{ctx.channel.id}"
+    ollama_client.clear_memory(session_id)
+    
+    embed = discord.Embed(
+        title="🧠 Memory Cleared",
+        description=f"I've forgotten our conversation history in {ctx.channel.mention}",
+        color=0x00FF00
+    )
+    await ctx.send(embed=embed)
+
+@bot.command()
+async def memory_stats(ctx):
+    """Show LangChain conversation memory statistics for this channel."""
+    if not bot.ollama_ready:
+        await ctx.reply("AI responses are currently unavailable.")
+        return
+    
+    session_id = f"discord_{ctx.channel.id}"
+    stats = ollama_client.get_memory_summary(session_id)
+    
+    embed = discord.Embed(
+        title="🧠 LangChain Memory Statistics",
+        description=f"Conversation memory for {ctx.channel.mention}",
+        color=0x0099FF
+    )
+    embed.add_field(name="📝 Messages", value=str(stats["messages"]), inline=True)
+    embed.add_field(name="🔢 Est. Tokens", value=str(stats["tokens_estimate"]), inline=True)
+    embed.add_field(name="💾 Session ID", value=f"`{session_id}`", inline=False)
+    
+    if stats["last_message"]:
+        embed.add_field(name="💬 Last Message", value=f"```{stats['last_message']}```", inline=False)
+    
+    await ctx.send(embed=embed)
+
+@bot.command()
+async def langchain_info(ctx):
+    """Show information about the LangChain integration."""
+    embed = discord.Embed(
+        title="🦜⛓️ LangChain Integration",
+        description="Advanced AI capabilities powered by LangChain",
+        color=0x00FF00
+    )
+    
+    embed.add_field(
+        name="🤖 Chat Model", 
+        value=f"`{config.OLLAMA_MODEL}`\nHost: `{config.OLLAMA_HOST}`", 
+        inline=True
+    )
+    embed.add_field(
+        name="📊 Embeddings Model", 
+        value=f"`{config.MEMORY_EMBEDDING_MODEL}`", 
+        inline=True
+    )
+    embed.add_field(
+        name="🧠 Memory Features",
+        value="• Persistent conversation memory\n• Semantic fact deduplication\n• Advanced prompt templates\n• Session management",
+        inline=False
+    )
+    embed.add_field(
+        name="🆕 New Commands",
+        value="`?chat <message>` - Chat with memory\n`?forget` - Clear channel memory\n`?memory_stats` - View memory stats",
+        inline=False
+    )
+    
+    embed.set_footer(text="Powered by LangChain + Ollama")
+    await ctx.send(embed=embed)
 
 def main():
     """Main entry point for the bot."""

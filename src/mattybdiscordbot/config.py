@@ -38,18 +38,30 @@ OLLAMA_TRIGGER_CHANCE = float(os.getenv("OLLAMA_TRIGGER_CHANCE", "0.1"))
 # AI Generation Settings for different use cases
 # Chat responses - Creative and chaotic for entertainment
 OLLAMA_CHAT_OPTIONS = {
-    'temperature': 0.9,
-    'num_predict': 200,
-    'top_p': 0.95,
-    # 'repeat_penalty': 1.1
+    'temperature': 1.3,
+    'num_predict': 300,
+    'top_p': 0.98,
+    'top_k': 30,
+    'repeat_penalty': 1.02,
+    'presence_penalty': 0.8,
+    'frequency_penalty': 0.9,
+    'mirostat': 2,
+    'mirostat_tau': 8.0,
+    'mirostat_eta': 0.2
 }
 
 # Mention responses - Faster, slightly more focused for @ replies
 OLLAMA_MENTION_OPTIONS = {
-    'temperature': 0.9,
-    'num_predict': 150,
-    'top_p': 0.9,
-    # 'repeat_penalty': 1.1
+    'temperature': 1.2,
+    'num_predict': 250,
+    'top_p': 0.95,
+    'top_k': 30,
+    'repeat_penalty': 1.02,
+    'presence_penalty': 0.7,
+    'frequency_penalty': 0.8,
+    'mirostat': 2,
+    'mirostat_tau': 7.0,
+    'mirostat_eta': 0.15
 }
 
 # Debug analysis - More focused and analytical

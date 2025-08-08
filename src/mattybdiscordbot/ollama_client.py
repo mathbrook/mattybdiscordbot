@@ -1,149 +1,116 @@
 """
-Ollama client for Discord bot AI responses.
+LangChain-powered Ollama client for Discord bot AI responses.
+Provides chat models, embeddings, and memory management using LangChain.
 """
 
-import ollama
-import asyncio
 import logging
-from typing import Optional, List
-from ollama import AsyncClient
+import re
+from typing import Optional, List, Dict, Any
+
+from langchain_ollama import ChatOllama, OllamaEmbeddings
+from langchain_core.prompts import ChatPromptTemplate, SystemMessagePromptTemplate, HumanMessagePromptTemplate
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnableSequence
+from langchain_community.chat_message_histories import ChatMessageHistory
+from langchain_core.chat_history import BaseChatMessageHistory
+from langchain_core.runnables.history import RunnableWithMessageHistory
+
 from . import config
 
 logger = logging.getLogger("mattybdiscordbot.ollama")
 
-class OllamaClient:
+class LangChainOllamaClient:
     def __init__(self):
-        self.client = ollama.AsyncClient(host=config.OLLAMA_HOST)
-        self.model = config.OLLAMA_MODEL
         self.enabled = config.OLLAMA_ENABLED
+        self.host = config.OLLAMA_HOST
+        self.model = config.OLLAMA_MODEL
         self.system_prompt = config.OLLAMA_SYSTEM_PROMPT
-
+        
+        # Initialize LangChain components
+        if self.enabled:
+            try:
+                # Chat model for text generation
+                self.chat_model = ChatOllama(
+                    base_url=self.host,
+                    model=self.model,
+                    temperature=0.9,
+                    num_predict=200,
+                )
+                
+                # Embeddings model
+                self.embeddings = OllamaEmbeddings(
+                    base_url=self.host,
+                    model=config.MEMORY_EMBEDDING_MODEL,
+                )
+                
+                # Output parser
+                self.parser = StrOutputParser()
+                
+                # Store for chat histories (simple in-memory for now)
+                self.chat_histories: Dict[str, BaseChatMessageHistory] = {}
+                
+                logger.info(f"LangChain Ollama client initialized with model {self.model}")
+                
+            except Exception as e:
+                logger.error(f"Failed to initialize LangChain Ollama client: {e}")
+                self.enabled = False
+    
+    def get_chat_history(self, session_id: str) -> BaseChatMessageHistory:
+        """Get or create chat history for a session."""
+        if session_id not in self.chat_histories:
+            self.chat_histories[session_id] = ChatMessageHistory()
+        return self.chat_histories[session_id]
+    
     async def check_connection(self) -> bool:
         """Check if Ollama is running and accessible."""
         if not self.enabled:
             return False
             
         try:
-            await self.client.list()
-            logger.info(f"Connected to Ollama at {config.OLLAMA_HOST}")
-            return True
+            # Simple test with LangChain
+            test_response = await self.chat_model.ainvoke("Hello")
+            if test_response:
+                logger.info(f"Connected to Ollama via LangChain at {self.host}")
+                return True
+            return False
         except Exception as e:
-            logger.warning(f"Failed to connect to Ollama: {e}")
+            logger.warning(f"Failed to connect to Ollama via LangChain: {e}")
             return False
     
     async def check_model(self) -> bool:
-        """Check if the specified model is available."""
+        """Check if the specified models are available."""
         if not self.enabled:
             return False
             
         try:
-            models_response = await self.client.list()
+            # Test both chat and embedding models
+            chat_test = await self.chat_model.ainvoke("test")
+            embed_test = await self.embeddings.aembed_query("test")
             
-            # Extract models from the response object
-            if hasattr(models_response, 'models'):
-                models_list = models_response.models
-            elif isinstance(models_response, dict) and 'models' in models_response:
-                models_list = models_response['models']
-            else:
-                models_list = models_response
-            
-            # Extract model names safely
-            available_models = []
-            for model in models_list:
-                if hasattr(model, 'model'):
-                    # Ollama Model object
-                    model_name = model.model
-                elif isinstance(model, dict):
-                    # Try different possible keys for model name
-                    model_name = model.get('name') or model.get('model') or str(model)
-                else:
-                    model_name = str(model)
-                available_models.append(model_name)
-            
-            logger.info(f"Available models: {available_models}")
-            
-            if self.model in available_models:
-                logger.info(f"Model {self.model} is available")
+            if chat_test and embed_test:
+                logger.info(f"Models {self.model} and {config.MEMORY_EMBEDDING_MODEL} are available")
                 return True
-            else:
-                logger.warning(f"Model {self.model} not found in available models: {available_models}")
-                logger.info(f"Attempting to pull model {self.model}...")
-                
-                # Try to pull the model
-                await self.client.pull(self.model)
-                logger.info(f"Successfully pulled model {self.model}")
-                return True
-                
+            return False
+            
         except Exception as e:
-            logger.error(f"Failed to check/pull model {self.model}: {e}")
-            logger.debug(f"Exception details: {type(e).__name__}: {e}")
+            logger.error(f"Failed to verify models: {e}")
             return False
     
     async def embed(self, text: str, model: Optional[str] = None) -> Optional[List[float]]:
-        """Get an embedding vector for text using Ollama."""
+        """Get an embedding vector for text using LangChain."""
         if not self.enabled:
             return None
         try:
-            em_model = model or config.MEMORY_EMBEDDING_MODEL
-            resp = await self.client.embed(model=em_model, input=text)
+            # Use the configured embeddings model
+            embedding_vector = await self.embeddings.aembed_query(text)
+            return embedding_vector
             
-            # According to Ollama docs, the response contains "embeddings" (plural)
-            # which is a list of embedding vectors
-            embeddings = resp.get("embeddings")
-            if embeddings and len(embeddings) > 0:
-                return embeddings[0]  # Return the first (and usually only) embedding
-            else:
-                logger.warning(f"No embeddings returned from model {em_model}")
-                return None
-                
         except Exception as e:
             logger.warning(f"Embedding failed: {e}")
-            return None
-
-    async def generate_response(self, prompt: str, system_prompt: Optional[str] = None, options: Optional[dict] = None) -> Optional[str]:
-        """Generate a response using the Ollama model."""
-        if not self.enabled:
-            return None
-            
-        try:
-            # Clean up the prompt - remove Discord mentions
-            clean_prompt = self._clean_prompt(prompt)
-            
-            messages = []
-            
-            # Use provided system prompt or default
-            if system_prompt or self.system_prompt:
-                messages.append({
-                    'role': 'system',
-                    'content': system_prompt or self.system_prompt
-                })
-            
-            messages.append({
-                'role': 'user',
-                'content': clean_prompt
-            })
-            
-            # Use provided options or default chat options
-            response_options = options or config.OLLAMA_CHAT_OPTIONS
-            logger.debug(f"Generating response with options: {response_options}, model: {self.model}, messages: {messages}")
-            logger.debug(f"Clean prompt: {clean_prompt}")
-            
-            response = await self.client.chat(
-                model=self.model,
-                messages=messages,
-                options=response_options
-            )
-            
-            return response['message']['content'].strip()
-            
-        except Exception as e:
-            logger.error(f"Failed to generate response: {e}")
             return None
     
     def _clean_prompt(self, prompt: str) -> str:
         """Clean up the prompt by removing Discord mentions and extra whitespace."""
-        import re
-        
         # Remove Discord user mentions (<@123456789>)
         clean = re.sub(r'<@\d+>', '', prompt)
         
@@ -158,6 +125,28 @@ class OllamaClient:
         
         return clean.strip()
     
+    def _get_model_options(self, use_case: str) -> Dict[str, Any]:
+        """Get model options based on use case."""
+        options_map = {
+            'chat': config.OLLAMA_CHAT_OPTIONS,
+            'mention': config.OLLAMA_MENTION_OPTIONS,
+            'ask': getattr(config, 'OLLAMA_ASK_OPTIONS', config.OLLAMA_CHAT_OPTIONS),
+            'debug': getattr(config, 'OLLAMA_DEBUG_OPTIONS', config.OLLAMA_CHAT_OPTIONS),
+            'introspect': getattr(config, 'OLLAMA_INTROSPECT_OPTIONS', config.OLLAMA_CHAT_OPTIONS)
+        }
+        
+        return options_map.get(use_case, config.OLLAMA_CHAT_OPTIONS)
+    
+    def _create_chat_model_for_use_case(self, use_case: str) -> ChatOllama:
+        """Create a ChatOllama instance with specific options for the use case."""
+        options = self._get_model_options(use_case)
+        
+        return ChatOllama(
+            base_url=self.host,
+            model=self.model,
+            **options  # Unpack the options (temperature, num_predict, etc.)
+        )
+    
     async def ask(self, prompt: str, use_case: str = "chat") -> Optional[str]:
         """
         Generate a response using just the base system prompt (no appendix).
@@ -165,28 +154,35 @@ class OllamaClient:
         Args:
             prompt: The user's question/prompt
             use_case: Type of use case for selecting appropriate AI options
-                     ('chat', 'mention', 'ask', 'debug', 'introspect')
         """
         if not self.enabled:
             return None
         
-        # Select appropriate options based on use case
-        options_map = {
-            'chat': config.OLLAMA_CHAT_OPTIONS,
-            'mention': config.OLLAMA_MENTION_OPTIONS,
-            'ask': config.OLLAMA_ASK_OPTIONS, 
-            'debug': config.OLLAMA_DEBUG_OPTIONS,
-            'introspect': config.OLLAMA_INTROSPECT_OPTIONS
-        }
-        
-        selected_options = options_map.get(use_case, config.OLLAMA_CHAT_OPTIONS)
-        
-        logger.debug(f"Using {use_case} options: {selected_options}")
-        return await self.generate_response(
-            prompt=prompt,
-            system_prompt=self.system_prompt,
-            options=selected_options
-        )
+        try:
+            # Clean the prompt
+            clean_prompt = self._clean_prompt(prompt)
+            
+            # Create prompt template
+            prompt_template = ChatPromptTemplate.from_messages([
+                SystemMessagePromptTemplate.from_template(self.system_prompt),
+                HumanMessagePromptTemplate.from_template("{input}")
+            ])
+            
+            # Get model with use case specific options
+            chat_model = self._create_chat_model_for_use_case(use_case)
+            
+            # Create the chain
+            chain = prompt_template | chat_model | self.parser
+            
+            # Generate response
+            logger.debug(f"Generating response for use case: {use_case}")
+            response = await chain.ainvoke({"input": clean_prompt})
+            
+            return response.strip() if response else None
+            
+        except Exception as e:
+            logger.error(f"Failed to generate response: {e}")
+            return None
     
     async def ask_with_appendix(self, prompt: str, appendix: str, use_case: str = "ask") -> Optional[str]:
         """
@@ -196,32 +192,112 @@ class OllamaClient:
             prompt: The user's question/prompt
             appendix: Additional context to append to the system prompt
             use_case: Type of use case for selecting appropriate AI options
-                     ('chat', 'mention', 'ask', 'debug', 'introspect')
         """
         if not self.enabled:
             return None
         
-        # Combine system prompt with appendix
-        combined_system_prompt = f"{self.system_prompt}\n\n--- ADDITIONAL CONTEXT ---\n{appendix}"
+        try:
+            # Clean the prompt
+            clean_prompt = self._clean_prompt(prompt)
+            
+            # Combine system prompt with appendix
+            combined_system_prompt = f"{self.system_prompt}\n\n--- ADDITIONAL CONTEXT ---\n{appendix}"
+            
+            # Create prompt template with appendix
+            prompt_template = ChatPromptTemplate.from_messages([
+                SystemMessagePromptTemplate.from_template(combined_system_prompt),
+                HumanMessagePromptTemplate.from_template("{input}")
+            ])
+            
+            # Get model with use case specific options
+            chat_model = self._create_chat_model_for_use_case(use_case)
+            
+            # Create the chain
+            chain = prompt_template | chat_model | self.parser
+            
+            # Generate response
+            logger.debug(f"Generating response with appendix for use case: {use_case}")
+            response = await chain.ainvoke({"input": clean_prompt})
+            
+            return response.strip() if response else None
+            
+        except Exception as e:
+            logger.error(f"Failed to generate response with appendix: {e}")
+            return None
+    
+    async def ask_with_memory(self, prompt: str, session_id: str, use_case: str = "chat") -> Optional[str]:
+        """
+        Generate a response with conversation memory using LangChain's history.
         
-        # Select appropriate options based on use case
-        options_map = {
-            'chat': config.OLLAMA_CHAT_OPTIONS,
-            'mention': config.OLLAMA_MENTION_OPTIONS,
-            'ask': config.OLLAMA_ASK_OPTIONS, 
-            'debug': config.OLLAMA_DEBUG_OPTIONS,
-            'introspect': config.OLLAMA_INTROSPECT_OPTIONS
+        Args:
+            prompt: The user's question/prompt  
+            session_id: Unique identifier for the conversation session
+            use_case: Type of use case for selecting appropriate AI options
+        """
+        if not self.enabled:
+            return None
+            
+        try:
+            # Clean the prompt
+            clean_prompt = self._clean_prompt(prompt)
+            
+            # Create prompt template
+            prompt_template = ChatPromptTemplate.from_messages([
+                SystemMessagePromptTemplate.from_template(self.system_prompt),
+                ("placeholder", "{chat_history}"),
+                HumanMessagePromptTemplate.from_template("{input}")
+            ])
+            
+            # Get model with use case specific options
+            chat_model = self._create_chat_model_for_use_case(use_case)
+            
+            # Create chain with memory
+            chain = prompt_template | chat_model | self.parser
+            
+            # Wrap with message history
+            chain_with_history = RunnableWithMessageHistory(
+                chain,
+                lambda session_id: self.get_chat_history(session_id),
+                input_messages_key="input",
+                history_messages_key="chat_history",
+            )
+            
+            # Generate response with memory
+            logger.debug(f"Generating response with memory for session {session_id}")
+            response = await chain_with_history.ainvoke(
+                {"input": clean_prompt},
+                {"configurable": {"session_id": session_id}}
+            )
+            
+            return response.strip() if response else None
+            
+        except Exception as e:
+            logger.error(f"Failed to generate response with memory: {e}")
+            return None
+    
+    def clear_memory(self, session_id: str) -> None:
+        """Clear conversation memory for a session."""
+        if session_id in self.chat_histories:
+            self.chat_histories[session_id].clear()
+            logger.info(f"Cleared memory for session {session_id}")
+    
+    def get_memory_summary(self, session_id: str) -> Dict[str, Any]:
+        """Get summary of conversation memory for a session."""
+        if session_id not in self.chat_histories:
+            return {"messages": 0, "tokens_estimate": 0}
+        
+        history = self.chat_histories[session_id]
+        messages = history.messages
+        
+        # Rough token estimate (4 chars per token)
+        total_chars = sum(len(msg.content) for msg in messages)
+        tokens_estimate = total_chars // 4
+        
+        return {
+            "messages": len(messages),
+            "tokens_estimate": tokens_estimate,
+            "last_message": messages[-1].content[:100] if messages else None
         }
-        
-        selected_options = options_map.get(use_case, config.OLLAMA_ASK_OPTIONS)
-        
-        logger.debug(f"Using {use_case} options: {selected_options}")
-        
-        return await self.generate_response(
-            prompt=prompt,
-            system_prompt=combined_system_prompt,
-            options=selected_options
-        )
 
-# Global instance
-ollama_client = OllamaClient()
+# Global instance - keeping same interface for compatibility
+ollama_client = LangChainOllamaClient()
